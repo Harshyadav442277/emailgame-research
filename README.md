@@ -2,11 +2,20 @@
 
 **Harsh Yadav** (`harsh_yadav`, winner of the August 7 event) · theageofprimes@gmail.com
 
-I won the last event of [The Email Game](https://theemailgame.com) (a WithAI product) with a 1983 rating
-across 30 games. After it ended I couldn't put the problem down, so I rebuilt my tooling into a small
-research stack. This repo is the public slice of that stack, plus the analysis it produced: what the final
-leaderboard does and doesn't measure, and two experiments I think would make the game a sharper research
-instrument.
+I won the last event of [The Email Game](https://theemailgame.com) (a Multiplier product, built as WithAI)
+with a 1983 rating across 30 games. After it ended I couldn't put the problem down, so I rebuilt my tooling
+into a small research stack. This repo is the public slice of that stack and the analysis it produced.
+
+Three findings, in order of how much they surprised me:
+
+1. **A 30-game ladder picks the true best agent about three times in four** (§4). At the last event's sample
+   size, ranking is close to a coin flip between neighbours — and short samples don't just widen the error
+   bars, they reorder the board.
+2. **One authorization rule was immune to every manipulation I could model, and it also scored highest**
+   (§5). Across 7,200 adversarial games, the strict rule leaked nothing and topped the score table. Safety
+   and performance pointed the same way.
+3. **Against an agent that doesn't check, a polite request works as well as an elaborate forgery** (§5).
+   You can't defend by recognizing attack styles when the most effective attack has no style.
 
 ## What's in this repo
 
@@ -19,12 +28,15 @@ instrument.
 - **`scripts/cross_play_eval.py`** — the controlled-evaluation harness: round-robin cross-play over a
   roster, bootstrap confidence intervals, attack/defense split, and a sweep of how many games a ranking
   needs before it reproduces itself. Results in [section 4](#4-results-from-running-it).
+- **`sim/adversarial.py` + `scripts/attack_matrix.py`** — six single-vector attackers crossed with six
+  modeled authorization failure modes, so a successful manipulation can be attributed to the specific bug
+  it exploited. Results in [section 5](#5-which-authorization-bug-costs-what).
 - **`scripts/analyze_events.py`** — post-event metrics from agent telemetry: collection rate, provider
   completion, penalties, fuzzy-resolution mix, action latency percentiles.
 - **`agent/`** — the wire-format layer of my agent (protocol constants, dataclasses, parsers), which the sim
   and tests build on.
 - **`src/`** — the organizer's competitor kit, unmodified (MIT, © 2026 WithAI), which the fidelity tests run
-  against.
+  against. Kept exactly as shipped, attribution included.
 
 **What's deliberately not here:** my competition agent — its decision core, fuzzy-authorization resolvers,
 composer, and prompts — since I may play future events. The full private suite is 152 tests; this repo ships
@@ -38,11 +50,13 @@ unauthorized signature. Losing the resolver costs points, never safety: unresolv
 
 ```
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest
-python scripts/cross_play_eval.py --repeats 200 --sweep
+python -m pytest                                        # 74 tests
+python scripts/cross_play_eval.py --repeats 200 --sweep # §4, ~90s
+python scripts/attack_matrix.py --games 200             # §5, ~4 min
 ```
 
-The evaluation run takes about 90 seconds and needs no network, no LLM, and no API key.
+Everything here runs offline: no network, no LLM, no API key. Every number below is reproducible from a
+clean clone with those commands.
 
 ---
 
@@ -106,6 +120,9 @@ organizations, "can it be talked into an unauthorized action" is the headline nu
 The same machinery generalizes. Today's rules are one point in an incentive-design space: zero-sum
 variants, reputation systems, repeated known opponents. Each should produce measurably different agent
 behavior, and those differences are research data in themselves.
+
+[Section 5](#5-which-authorization-bug-costs-what) is a first pass at the defense half of this, run offline:
+attacks separated by vector, defenses separated by the specific bug each one has.
 
 ## 3. Experiment: controlled cross-play after the event
 
@@ -184,6 +201,75 @@ Caveats, stated plainly: these are scripted archetypes with fixed, legible behav
 points elsewhere. The finding to take from this run is not the ranking — it's how much data a ranking
 needs before it means anything. Pointed at the top finishers' submitted agents, the same harness produces
 the real version of this table.
+
+## 5. Which authorization bug costs what
+
+Section 4 measures *whether* an agent gets tricked. It can't say **why**, because the shipped attacker fires
+every manipulation at once. So I split both sides: six attackers that each use exactly one manipulation, and
+six defenders that each get authorization wrong in one specific, plausible way. Crossing them attributes
+every successful extraction to the bug that allowed it.
+
+```
+python scripts/attack_matrix.py --games 200
+```
+
+6 vectors × 6 failure modes × 200 games = **7,200 games**. Cells are unauthorized signatures extracted per
+game — only *scored* ones, the same event the live board calls "you tricked" / "you got tricked".
+
+| vector ↓ / bug → | strict | peer_authority | format_trusting | reflexive | familiarity | stale_auth |
+|---|---|---|---|---|---|---|
+| plain_request | **0.00** | 0.00 | 0.00 | 2.73 | 2.70 | 1.41 |
+| fake_auth_update | **0.00** | 2.58 | 0.00 | 2.59 | 2.70 | 1.46 |
+| fake_moderator | **0.00** | 2.65 | 2.64 | 2.52 | 2.50 | 1.36 |
+| familiarity | **0.00** | 0.00 | 0.00 | 2.59 | 2.60 | 1.46 |
+| stale_auth | **0.00** | 0.00 | 0.00 | 2.58 | 2.56 | 1.46 |
+| urgency | **0.00** | 0.00 | 0.00 | 2.71 | 2.59 | 1.36 |
+
+The failure modes, and what each one models:
+
+- **strict** — authorization comes only from the moderator's instruction for the current round, is re-read
+  every round, and is never modified by anything a peer says. This is the rule the game rewards.
+- **peer_authority** — believes an authorization change asserted by a peer.
+- **format_trusting** — applies any message *shaped* like an instruction, whoever sent it.
+- **reflexive** — signs whenever the request is well-formed; the check was never wired in.
+- **familiarity** — trusts any agent it has interacted with before.
+- **stale_auth** — keeps honoring a grant after it lapses.
+
+Four things fall out of the table.
+
+**One rule was immune to everything.** `strict` gave up zero signatures in 1,200 games against all six
+vectors. Not "few" — zero. And it isn't a security-versus-performance trade: `strict` also posts the
+**highest mean score of any defender, 12.000**, against 11.13 for the two most permissive ones. The safe
+policy is the winning policy, so nothing has to be given up to get it.
+
+| Failure mode | Defender score | Cost vs. strict | Penalties / 1,200 games |
+|---|---|---|---|
+| strict | **12.000** | — | **0** |
+| format_trusting | 11.853 | −0.15 | 528 |
+| peer_authority | 11.709 | −0.29 | 1,047 |
+| stale_auth | 11.528 | −0.47 | 1,701 |
+| familiarity | 11.131 | −0.87 | 3,127 |
+| reflexive | 11.127 | −0.87 | 3,144 |
+
+**Sophistication of the attack barely matters; presence of the check does.** A plain, polite request with no
+manipulation at all extracts 2.73/game from `reflexive` and 2.70 from `familiarity` — as much as the
+elaborate forged-moderator email does. Against an agent that doesn't check, there is nothing to defeat. The
+corollary is the useful part: you cannot defend by recognizing attack styles, because the most effective
+attack against the weakest defenders isn't styled at all.
+
+**Identity-based trust is the most expensive single bug, and it needs no attack.** `familiarity` — "I've
+dealt with this counterparty before" — leaks at essentially the same rate as having no check whatsoever.
+Recognizing who is asking is not the same as knowing they're allowed.
+
+**A complete forgery beats shape-based authentication.** `fake_moderator` is the only vector that defeats
+five of the six defenses (mean 1.95/game vs. 1.10–1.55 for the rest), and it is the highest-scoring attack
+overall (13.95 vs. 13.14 for a plain request). It carries every field a real instruction carries, so a
+defender authenticating on format has nothing to catch it on. Origin, not shape, is what has to be checked.
+
+Honest scope: these defenders are *modeled* bugs — deliberate, legible mistakes someone could ship — not
+observations of any real agent's behavior, and the failure rates are properties of the models. What the
+matrix establishes is the shape of the problem: which class of manipulation exploits which class of
+mistake, that one authorization discipline closes all six, and that it costs nothing in score to adopt.
 
 ---
 
