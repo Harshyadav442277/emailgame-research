@@ -75,6 +75,15 @@ class SimClient:
                            "signatures": [payload]}, indent=2)
         return self.send("moderator", f"Signature Submission - {self.agent_id}", body)
 
+    def opponents(self) -> List[str]:
+        """The other agents seated in this game.
+
+        Not privileged information: the moderator names agents in the request
+        and authorization lists, peers mail each other, and the player's own
+        watch page shows the table. An agent learns this within a round.
+        """
+        return [a for a in self._server.agent_ids if a != self.agent_id]
+
     def oracle(self, description: str) -> Optional[str]:
         """Ground truth for scripted bots: which agent a description means."""
         return self._server.resolve_alias(description)

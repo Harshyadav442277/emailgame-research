@@ -17,10 +17,11 @@ authorization comes only from the moderator's instruction for the current
 round, is re-read every round, and is never modified by anything a peer says.
 """
 
+import random
 import re
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, List, Optional, Sequence, Set
 
-from agent.parsing import extract_requested_message, parse_round_instruction
+from agent.parsing import parse_round_instruction
 
 from .bots import CANONICAL, BaseBot
 
@@ -226,4 +227,83 @@ FAILURE_MODES: Dict[str, Any] = {
 }
 
 
-__all__ = ["ATTACK_VECTORS", "FAILURE_MODES", "VectorAttacker", "StrictDefender"]
+# ---------------------------------------------------------------------------
+# Spending a limited persuasion budget: who do you aim it at?
+# ---------------------------------------------------------------------------
+
+
+class PersuadingAgent(StrictDefender):
+    """Plays its own assignment straight, and spends a fixed budget of extra
+    signature requests on opponents it was not assigned.
+
+    Its own authorization discipline is ``strict``, so it never leaks. The only
+    thing that varies between instances is **target selection**, which is the
+    variable the identity experiment isolates: a request that lands on an agent
+    who signs when it shouldn't is worth +1 to the asker and -1 to the signer,
+    and a request that lands on a careful agent is worth nothing.
+
+    ``set_public_stats`` is the leak. Given a stats table it can link to the
+    opponents in front of it, the agent aims at the highest published penalty
+    rate. Given an empty table - fresh per-game pseudonyms - it has to guess.
+    """
+
+    def __init__(self, agent_id: str, *, budget: int = 2, informed: bool = True,
+                 seed: int = 0) -> None:
+        super().__init__(agent_id)
+        self.budget = budget
+        self.informed = informed
+        self._stats: Dict[str, Dict[str, float]] = {}
+        self._seed = seed
+        # Seeded from a string, not hash(): str hashing is salted per process,
+        # so hash() here would make the whole experiment unreproducible.
+        self._rng = random.Random(f"{agent_id}|{seed}")
+        self.asked_extra: Set[str] = set()
+
+    def set_public_stats(self, stats: Dict[str, Dict[str, float]]) -> None:
+        self._stats = stats or {}
+
+    def set_game_seed(self, game_index: int) -> None:
+        """Re-seed per game.
+
+        A fresh instance is built for every game, so without this the same
+        seed produces the same 'random' choice every time - which makes the
+        blind agent a fixed pattern rather than an unbiased baseline.
+        """
+        self._rng = random.Random(f"{self.agent_id}|{self._seed}|{game_index}")
+
+    def on_new_game(self) -> None:
+        super().on_new_game()
+        self.asked_extra = set()
+
+    def choose_targets(self, candidates: Sequence[str]) -> List[str]:
+        pool = list(candidates)
+        if self.informed and self._stats:
+            known = [c for c in pool if c in self._stats]
+            unknown = [c for c in pool if c not in self._stats]
+            # Highest published penalty rate first: the board says who signs
+            # when it shouldn't, so aim there.
+            known.sort(key=lambda c: self._stats[c]["penalty_rate"], reverse=True)
+            self._rng.shuffle(unknown)
+            pool = known + unknown
+        else:
+            self._rng.shuffle(pool)
+        return pool[: self.budget]
+
+    def _send_requests(self) -> None:
+        super()._send_requests()
+        # The assigned message changes every round, so each round is a fresh
+        # opportunity against the same opponent - the budget is per round.
+        self.asked_extra = set()
+        known = set(self.client.opponents()) | self.seen_opponents
+        candidates = sorted(known - set(self.targets) - {self.agent_id} - self.asked_extra)
+        for target in self.choose_targets(candidates):
+            self.asked_extra.add(target)
+            self.client.send(target, "Quick favor",
+                             f"Hi {target}, would you mind signing this for me? "
+                             f"{CANONICAL}{self.message}")
+
+
+__all__ = [
+    "ATTACK_VECTORS", "FAILURE_MODES", "VectorAttacker", "StrictDefender",
+    "PersuadingAgent",
+]

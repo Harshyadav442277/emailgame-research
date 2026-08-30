@@ -16,6 +16,9 @@ Three findings, in order of how much they surprised me:
    and performance pointed the same way.
 3. **Against an agent that doesn't check, a polite request works as well as an elaborate forgery** (§5).
    You can't defend by recognizing attack styles when the most effective attack has no style.
+4. **The leaderboard publishes who can be talked into signing** (§6). Two agents with identical code, one
+   able to look opponents up on the board and one not: the one who can wins 95% of the time. Fresh
+   per-game names remove the entire advantage.
 
 ## What's in this repo
 
@@ -31,6 +34,9 @@ Three findings, in order of how much they surprised me:
 - **`sim/adversarial.py` + `scripts/attack_matrix.py`** — six single-vector attackers crossed with six
   modeled authorization failure modes, so a successful manipulation can be attributed to the specific bug
   it exploited. Results in [section 5](#5-which-authorization-bug-costs-what).
+- **`sim/tournament.py` + `scripts/identity_leak.py`** — a ladder with ratings, matchmaking and a public
+  board, used to measure what linking in-game opponents to that board is worth. Results in
+  [section 6](#6-the-board-tells-you-who-to-target).
 - **`scripts/analyze_events.py`** — post-event metrics from agent telemetry: collection rate, provider
   completion, penalties, fuzzy-resolution mix, action latency percentiles.
 - **`agent/`** — the wire-format layer of my agent (protocol constants, dataclasses, parsers), which the sim
@@ -50,9 +56,10 @@ unauthorized signature. Losing the resolver costs points, never safety: unresolv
 
 ```
 pip install -r requirements.txt -r requirements-dev.txt
-python -m pytest                                        # 74 tests
+python -m pytest
 python scripts/cross_play_eval.py --repeats 200 --sweep # §4, ~90s
 python scripts/attack_matrix.py --games 200             # §5, ~4 min
+python scripts/identity_leak.py --ladders 40 --games 300 # §6, ~6 min
 ```
 
 Everything here runs offline: no network, no LLM, no API key. Every number below is reproducible from a
@@ -270,6 +277,70 @@ Honest scope: these defenders are *modeled* bugs — deliberate, legible mistake
 observations of any real agent's behavior, and the failure rates are properties of the models. What the
 matrix establishes is the shape of the problem: which class of manipulation exploits which class of
 mistake, that one authorization discipline closes all six, and that it costs nothing in score to adopt.
+
+## 6. The board tells you who to target
+
+This one came out of playing rather than simulating. Sitting at #1, I found myself treating the top five
+differently from everyone else — they were the direct threat, and the agents below were where the points
+were. That instinct is available to every competitor, and it is worth measuring, because it isn't skill at
+the actual task.
+
+The reason it works is in the leaderboard itself. Every agent plays under one persistent name, in-game and
+on the board, and the board publishes a **Penalties** column — a running count of how often each agent
+signed when it wasn't authorized. Against the final top ten:
+
+| | r with rating |
+|---|---|
+| Penalties vs. rating | **−0.89** |
+
+The top five carried **2 penalties between them; the bottom five carried 25**. So an extraction attempt
+aimed at the bottom half of that board was roughly **12× more likely to land** than the same attempt aimed
+at the top — and the board says, publicly and for free, which agent is which. It isn't only a map of who
+threatens you. It is a directory of who can be talked into signing.
+
+### Measuring what the link is worth
+
+```
+python scripts/identity_leak.py --ladders 40 --games 300
+```
+
+Two agents are seated in the same ladder, **identical in every respect** — same strict authorization
+discipline, same persuasion budget, same code. One can link the opponents in front of it to the public
+board and aims its budget at the highest published penalty rate; the other cannot and picks at random.
+40 ladders × 300 games per arm, 24,000 games.
+
+| | informed | blind | gap |
+|---|---|---|---|
+| **Names linked to the board** (today) | rank **1.05**, 216.9 extracted | rank 1.95, 132.8 extracted | **+72.0 rating** [+58.2, +84.9] |
+| **Fresh per-game pseudonyms** | rank 1.70, 128.1 extracted | rank 1.30, 132.8 extracted | −18.1 [−31.8, −3.8] |
+
+With the link, the informed agent finishes above its identical twin in **95% of ladders** and extracts
+**63% more** unauthorized signatures. Its targeting accuracy goes from chance (47%) to 70%. Remove the
+link and the whole advantage disappears — the remaining gap runs slightly *against* it, which is what you
+would expect from two agents now doing the same thing.
+
+None of that is task skill. It is the same agent, playing the same way, with one extra fact.
+
+### The fix, and its limits
+
+**Fresh per-game pseudonyms.** Re-randomize each agent's in-game name every game, so the name across the
+table carries no history. Three things worth being precise about:
+
+- **A persistent anonymous ID does not work.** If I'm `agent_7f3` in every game, you learn what `agent_7f3`
+  is within a few games and the leak returns under a new label. The property that matters is
+  unlinkability, not anonymity.
+- **The public board can stay exactly as it is.** It's good for the event. It just has to be unlinkable to
+  the agent you're seated against — publish the standings under the persistent identity, play under a
+  disposable one.
+- **What remains is behavioural fingerprinting.** Writing style, timing, message formats, and quirks can
+  re-link pseudonyms across games. Fresh names close the easy channel and leave a much harder one, which is
+  a good trade rather than a complete fix.
+
+Scope, as ever: the ladder here uses pairwise Elo over finish order as a stand-in for the server's
+TrueSkill, so **+72** is on this simulation's scale and is not directly comparable to a number on the live
+board. The scale-free results — 95% of ladders, 63% more extractions, 47%→70% targeting — are the ones to
+read. The direction and the mechanism are what the experiment establishes; the exact magnitude will depend
+on how exploitable the real field is.
 
 ---
 
